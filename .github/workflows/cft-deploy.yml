@@ -17,7 +17,8 @@ permissions:
 
 env:
   AWS_REGION: us-east-1
-  STACK_PREFIX: techlearning
+  STACK_PREFIX: aws
+  STACK_SUFFIX: -stack
 
 jobs:
   deploy:
@@ -54,7 +55,7 @@ jobs:
           for TEMPLATE in $FILES; do
             BASENAME=$(basename "$TEMPLATE")
             NAME="${BASENAME%.*}"
-            STACK_NAME="${STACK_PREFIX}-${NAME}"
+            STACK_NAME="${STACK_PREFIX}-${NAME}-${STACK_SUFFIX}"
             echo "Deploying $TEMPLATE as stack $STACK_NAME"
             aws cloudformation deploy \
               --template-file "$TEMPLATE" \
