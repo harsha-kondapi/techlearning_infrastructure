@@ -1,0 +1,64 @@
+name: CFT Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_number:
+        description: 'Build number (run ID) from a successful CFT Build run to deploy.'
+        required: true
+      template:
+        description: 'Specific template file to deploy (e.g. Infra/techlearning_infrastructure.yml). Leave empty to deploy all.'
+        required: false
+
+permissions:
+  id-token: write
+  contents: read
+  actions: read
+
+env:
+  AWS_REGION: us-east-1
+  STACK_PREFIX: techlearning
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # Pulls the exact templates validated by the requested CFT Build run.
+      - name: Download build artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: cft-build-${{ github.event.inputs.build_number }}
+          run-id: ${{ github.event.inputs.build_number }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # Uses OIDC federation - no long-lived AWS keys stored in GitHub.
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # Deploys every template under Infra/, or just the one requested manually.
+      # Stack name is derived from the template file name (e.g. techlearning_infrastructure.yml -> techlearning-techlearning_infrastructure).
+      - name: Deploy CloudFormation stacks
+        run: |
+          if [ -n "${{ github.event.inputs.template }}" ]; then
+            FILES="${{ github.event.inputs.template }}"
+          else
+            FILES=$(find Infra -maxdepth 1 -type f \( -name "*.yml" -o -name "*.yaml" \))
+          fi
+
+          for TEMPLATE in $FILES; do
+            BASENAME=$(basename "$TEMPLATE")
+            NAME="${BASENAME%.*}"
+            STACK_NAME="${STACK_PREFIX}-${NAME}"
+            echo "Deploying $TEMPLATE as stack $STACK_NAME"
+            aws cloudformation deploy \
+              --template-file "$TEMPLATE" \
+              --stack-name "$STACK_NAME" \
+              --capabilities CAPABILITY_NAMED_IAM CAPABILITY_IAM \
+              --no-fail-on-empty-changeset
+          done

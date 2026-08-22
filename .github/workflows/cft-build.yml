@@ -1,0 +1,82 @@
+name: CFT Build
+
+on:
+  pull_request:
+    types:
+      - closed
+    branches:
+      - main
+    paths:
+      - 'Infra/**'
+  workflow_dispatch:
+    inputs:
+      template:
+        description: 'Specific template file to build (e.g. Infra/techlearning_infrastructure.yml). Leave empty to build all.'
+        required: false
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  build:
+    # Only run for an actual merge, not just a closed (unmerged) PR.
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Install cfn-lint
+        run: pip install cfn-lint
+
+      # Builds a list of every template under Infra/, or just the one requested manually.
+      - name: Find CloudFormation templates
+        id: find
+        run: |
+          if [ -n "${{ github.event.inputs.template }}" ]; then
+            FILES="${{ github.event.inputs.template }}"
+          else
+            FILES=$(find Infra -maxdepth 1 -type f \( -name "*.yml" -o -name "*.yaml" \))
+          fi
+          echo "$FILES" > templates.txt
+          cat templates.txt
+
+      - name: Lint templates
+        run: |
+          while read -r TEMPLATE; do
+            [ -z "$TEMPLATE" ] && continue
+            echo "Linting $TEMPLATE"
+            cfn-lint "$TEMPLATE"
+          done < templates.txt
+
+      - name: Validate templates against AWS CloudFormation
+        run: |
+          while read -r TEMPLATE; do
+            [ -z "$TEMPLATE" ] && continue
+            echo "Validating $TEMPLATE"
+            aws cloudformation validate-template --template-body "file://$TEMPLATE"
+          done < templates.txt
+
+      # Artifact is named after this run's ID so CFT Deploy can fetch this exact validated build later.
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cft-build-${{ github.run_id }}
+          path: |
+            Infra/**
+            templates.txt
+
+      - name: Print build number
+        run: |
+          echo "Build number (use this in CFT Deploy): ${{ github.run_id }}"
+          echo "### Build number: \`${{ github.run_id }}\`" >> "$GITHUB_STEP_SUMMARY"
